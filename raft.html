@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Raft Consensus · Systems, Visualized</title>
+<meta name="description" content="Five servers agreeing on one log while you crash them and cut the network. An interactive Raft simulation with live safety checks.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230071e3'/><circle cx='16' cy='8.5' r='3' fill='white'/><circle cx='8' cy='21' r='3' fill='white'/><circle cx='24' cy='21' r='3' fill='white'/></svg>">
+<link rel="stylesheet" href="css/site.css">
+<style>
+  main { max-width: 72rem; }
+  .hero { padding: 2rem 0 1.25rem; }
+  .toolbar {
+    position: sticky; top: 3.5rem; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
+    padding: 0.5rem; border-radius: 1.375rem; background: var(--material);
+    -webkit-backdrop-filter: blur(20px) saturate(180%); backdrop-filter: blur(20px) saturate(180%);
+    box-shadow: inset 0 1px 0 var(--material-edge), var(--shadow-md);
+  }
+  .toolbar .sep { width: 1px; align-self: stretch; background: var(--hair); margin: 0.25rem; }
+  .toolbar .right { margin-left: auto; display: flex; gap: 0.5rem; align-items: center; }
+  .clock { font-variant-numeric: tabular-nums; min-width: 4.5rem; text-align: right; }
+
+  .layout { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 1rem; margin-top: 1rem; }
+  @media (max-width: 56rem) { .layout { grid-template-columns: 1fr; } }
+  .stage { position: relative; padding: 0.5rem; }
+  .stage svg { width: 100%; height: auto; display: block; touch-action: manipulation; }
+  .link { stroke: var(--hair); stroke-width: 1.5; }
+  .link.cut { stroke: var(--bad); stroke-dasharray: 5 6; opacity: 0.55; }
+  .node { cursor: pointer; }
+  .node .body { fill: var(--surface); stroke: var(--hair); stroke-width: 2; transition: stroke 200ms ease; }
+  .node.leader .body { stroke: var(--accent); stroke-width: 3.5; }
+  .node.candidate .body { stroke: var(--warn); stroke-width: 3; }
+  .node.down .body { stroke: var(--muted); stroke-dasharray: 4 5; }
+  .node.down { opacity: 0.45; }
+  .node .timer { fill: none; stroke: var(--muted); stroke-width: 3; stroke-linecap: round; opacity: 0.55; }
+  .node.candidate .timer { stroke: var(--warn); opacity: 0.8; }
+  .node .pulse { fill: none; stroke: var(--accent); stroke-width: 2; opacity: 0; }
+  .node .name { fill: var(--text); font: 700 20px system-ui, -apple-system, sans-serif; letter-spacing: -0.02em; }
+  .node .term { fill: var(--muted); font: 500 11.5px system-ui, -apple-system, sans-serif; font-variant-numeric: tabular-nums; }
+  .node .role { fill: var(--text-2); font: 600 12px system-ui, -apple-system, sans-serif; }
+  .node.leader .role { fill: var(--accent); }
+  .node.candidate .role { fill: var(--warn); }
+  .node:focus { outline: none; } .node:focus-visible .body { stroke: var(--accent); stroke-width: 4; }
+  .msg { pointer-events: none; }
+  .msg.vote { fill: var(--warn); } .msg.append { fill: var(--accent); }
+  .msg.reply { opacity: 0.7; }
+  .msg.heartbeat { opacity: 0.5; }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; padding: 0 0.75rem 0.5rem; }
+  .legend span { display: inline-flex; align-items: center; gap: 0.4rem; }
+  .legend i { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--c); display: inline-block; }
+
+  /* Popover anchored to the clicked server; it grows out of the node */
+  .popover {
+    position: absolute; z-index: 5; display: flex; flex-direction: column; gap: 0.25rem; padding: 0.375rem; min-width: 9.5rem;
+    background: var(--material); border-radius: 0.875rem;
+    -webkit-backdrop-filter: blur(24px) saturate(180%); backdrop-filter: blur(24px) saturate(180%);
+    box-shadow: inset 0 1px 0 var(--material-edge), var(--shadow-lift); will-change: transform, opacity;
+  }
+  .popover[hidden] { display: none; }
+  .popover button { justify-content: flex-start; border-radius: 0.5rem; background: transparent; }
+  @media (hover: hover) { .popover button:hover { background: var(--fill); } }
+  .popover .danger { color: var(--bad); }
+
+  .side { display: grid; gap: 1rem; align-content: start; }
+  .checks { list-style: none; margin: 0.5rem 0 0; padding: 0; }
+  .checks li { display: grid; grid-template-columns: 1.5rem 1fr; gap: 0 0.5rem; padding: 0.5rem 0; border-top: 1px solid var(--hair); }
+  .checks li:first-child { border-top: 0; }
+  .checks .icon { grid-row: span 2; width: 1.375rem; height: 1.375rem; border-radius: 50%; display: grid; place-items: center; font-size: 0.75rem; font-weight: 700; color: #fff; background: var(--ok); }
+  .checks li.fail .icon { background: var(--bad); }
+  .checks b { font-weight: 600; font-size: 0.9375rem; }
+  .checks .small { margin: 0; }
+  .numbers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; margin-top: 0.75rem; }
+
+  .feed { list-style: none; margin: 0.5rem 0 0; padding: 0; max-height: 18rem; overflow-y: auto; }
+  .feed li { display: flex; gap: 0.625rem; padding: 0.375rem 0; border-top: 1px solid var(--hair); font-size: 0.875rem; color: var(--text-2); }
+  .feed li:first-child { border-top: 0; }
+  .feed time { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 3.25rem; font-size: 0.8125rem; padding-top: 0.05rem; }
+  .feed .leader { color: var(--accent); } .feed .crash, .feed .partition { color: var(--bad); } .feed .commit { color: var(--ok); }
+
+  /* Logs */
+  .logs { overflow-x: auto; margin-top: 0.75rem; }
+  .logs table { border-collapse: separate; border-spacing: 3px; font-variant-numeric: tabular-nums; }
+  .logs th { font-size: 0.6875rem; font-weight: 600; color: var(--muted); text-align: center; letter-spacing: 0.02em; }
+  .logs th.row { text-align: left; padding-right: 0.5rem; font-size: 0.8125rem; color: var(--text-2); white-space: nowrap; }
+  .logs td { width: 1.75rem; min-width: 1.75rem; height: 1.75rem; border-radius: 0.375rem; text-align: center; font-size: 0.75rem; font-weight: 600; }
+  .logs td.entry { box-shadow: inset 0 0 0 1.5px var(--series); color: var(--series); }
+  .logs td.entry.committed { background: var(--series); color: #fff; box-shadow: none; }
+  .logs td.empty { background: var(--fill); opacity: 0.5; }
+  .logs tr.down th.row { color: var(--muted); text-decoration: line-through; }
+  .logs-legend { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin-top: 0.5rem; }
+  .logs-legend span { display: inline-flex; align-items: center; gap: 0.4rem; }
+  .sw { width: 0.875rem; height: 0.875rem; border-radius: 0.25rem; display: inline-block; }
+  .sw.c { background: var(--series); } .sw.u { box-shadow: inset 0 0 0 1.5px var(--series); }
+
+  .explain { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1rem; margin-top: 1rem; }
+  .explain h3 { margin-bottom: 0.375rem; }
+  .explain p { color: var(--muted); font-size: 0.9375rem; margin: 0; }
+  footer { margin-top: 3rem; display: flex; gap: 1.25rem; flex-wrap: wrap; }
+  @media (prefers-reduced-transparency: reduce) { .toolbar, .popover { background: var(--surface); -webkit-backdrop-filter: none; backdrop-filter: none; } }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="brand" href="./">Systems, Visualized</a>
+  <div class="links"><a href="raft.html" aria-current="page">Raft</a><a href="hashing.html">Consistent hashing</a><a href="https://github.com/Aya04LA/systems-visualized">GitHub</a></div>
+</nav>
+<div class="sentinel" aria-hidden="true"></div>
+
+<main>
+  <header class="hero">
+    <h1>Raft consensus</h1>
+    <p class="lede">Five servers agree on one log, even while you crash them and cut the network. Click a server to crash it, split the network, and send writes. The panel on the right checks Raft's safety rules the whole time.</p>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Simulation controls">
+    <button class="primary" id="write">Send a write</button>
+    <button id="crash-leader">Crash the leader</button>
+    <button id="split">Split 2 | 3</button>
+    <button id="heal">Heal network</button>
+    <span class="sep" aria-hidden="true"></span>
+    <div class="seg" id="speed" role="radiogroup" aria-label="Speed">
+      <span class="thumb" aria-hidden="true"></span>
+      <button role="radio" aria-checked="false" data-value="0.06" tabindex="-1">Slow</button>
+      <button role="radio" aria-checked="true" data-value="0.2">Normal</button>
+      <button role="radio" aria-checked="false" data-value="0.6" tabindex="-1">Fast</button>
+    </div>
+    <div class="right">
+      <span class="small clock" id="clock" aria-label="Simulated time">0.0 s</span>
+      <button id="pause" aria-pressed="false">Pause</button>
+    </div>
+  </div>
+
+  <div class="layout">
+    <div style="display:grid;gap:1rem;align-content:start">
+      <section class="card stage" aria-label="Cluster">
+        <svg id="stage" viewBox="0 0 600 480" role="img" aria-label="Five servers arranged in a circle exchanging messages"></svg>
+        <div class="popover" id="popover" hidden role="menu"></div>
+        <div class="legend small">
+          <span><i style="--c:var(--warn)"></i>Vote requests and votes</span>
+          <span><i style="--c:var(--accent)"></i>Log entries and heartbeats</span>
+          <span>Ring around a server: time left before it starts an election</span>
+        </div>
+      </section>
+      <section class="card" aria-labelledby="logs-h">
+        <div class="section-head" style="margin:0"><h3 id="logs-h">Logs</h3><span class="small" id="logs-note"></span></div>
+        <div class="logs"><table id="logs"></table></div>
+        <div class="logs-legend small">
+          <span><i class="sw c"></i>Committed: safe on a majority, applied</span>
+          <span><i class="sw u"></i>Not committed yet: may still be discarded</span>
+          <span>Number = term it was written in · “·” = leader's no-op</span>
+        </div>
+      </section>
+    </div>
+
+    <div class="side">
+      <section class="card" aria-labelledby="checks-h">
+        <h3 id="checks-h">Safety checks</h3>
+        <p class="small" style="margin:0.25rem 0 0">Verified continuously as the simulation runs.</p>
+        <ul class="checks" id="checks"></ul>
+        <div class="numbers">
+          <div class="tile"><div class="k caps">Term</div><div class="v" id="n-term">0</div></div>
+          <div class="tile"><div class="k caps">Elections</div><div class="v" id="n-elections">0</div></div>
+          <div class="tile"><div class="k caps">Committed</div><div class="v" id="n-committed">0</div></div>
+          <div class="tile"><div class="k caps">Msgs lost</div><div class="v" id="n-dropped">0</div></div>
+        </div>
+      </section>
+      <section class="card" aria-labelledby="feed-h">
+        <h3 id="feed-h">What's happening</h3>
+        <ul class="feed" id="feed" aria-live="polite"></ul>
+      </section>
+    </div>
+  </div>
+
+  <section class="explain" aria-label="How Raft works">
+    <div class="card"><h3>1 · Elections</h3><p>Followers expect regular heartbeats from a leader. If one's timer runs out, it becomes a candidate and asks for votes. Timers are randomized so two servers rarely run at once. A majority wins.</p></div>
+    <div class="card"><h3>2 · Replication</h3><p>Clients send writes to the leader, which appends them to its log and copies them to followers. Each copy carries the previous entry's index and term, so followers can spot and repair gaps.</p></div>
+    <div class="card"><h3>3 · Commitment</h3><p>Once an entry from the leader's current term is on a majority, it's committed and applied. Any future leader must have it, because nobody votes for a candidate whose log is behind theirs.</p></div>
+    <div class="card"><h3>4 · Try breaking it</h3><p>Split the network 2 | 3 with the leader on the small side: it keeps accepting writes it can never commit. Heal the network and watch those entries get overwritten, while committed ones survive.</p></div>
+  </section>
+
+  <footer class="small">
+    <a href="./">All visualizations</a>
+    <a href="https://github.com/Aya04LA/systems-visualized">Source</a>
+    <span>Based on <i>In Search of an Understandable Consensus Algorithm</i> (Ongaro &amp; Ousterhout, 2014).</span>
+  </footer>
+</main>
+
+<script src="js/ui.js"></script>
+<script type="module" src="js/raft-view.js"></script>
+</body>
+</html>

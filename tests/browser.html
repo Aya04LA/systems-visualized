@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tests</title>
+<!-- Runs the same test files as `node --test`, without Node: the import map
+     points node:test and node:assert at the tiny stand-ins below. -->
+<script type="importmap">
+{ "imports": { "node:test": "./shim/test.js", "node:assert/strict": "./shim/assert.js" } }
+</script>
+<style>
+  body { font: 14px/1.5 ui-monospace, Menlo, Consolas, monospace; margin: 2rem; }
+  .pass { color: #248a3d; } .fail { color: #d70015; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Tests</h1>
+<pre id="out">Running…</pre>
+<script type="module">
+  import { run } from "./shim/test.js";
+  await import("./raft.test.js");
+  await import("./hashing.test.js");
+  const results = await run();
+  const out = document.getElementById("out");
+  out.innerHTML = "";
+  for (const r of results) {
+    const line = document.createElement("div");
+    line.className = r.ok ? "pass" : "fail";
+    line.textContent = `${r.ok ? "✓" : "✗"} ${r.name} (${r.ms} ms)${r.ok ? "" : "\n    " + r.error}`;
+    out.appendChild(line);
+  }
+  const failed = results.filter((r) => !r.ok).length;
+  out.prepend(`${results.length - failed} passed, ${failed} failed\n\n`);
+  window.__results = { passed: results.length - failed, failed, results };
+</script>
+</body>
+</html>

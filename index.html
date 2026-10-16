@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Systems, Visualized</title>
+<meta name="description" content="Interactive simulations of distributed-systems algorithms: Raft consensus and consistent hashing. Break them on purpose and watch what happens.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230071e3'/><circle cx='16' cy='8.5' r='3' fill='white'/><circle cx='8' cy='21' r='3' fill='white'/><circle cx='24' cy='21' r='3' fill='white'/></svg>">
+<link rel="stylesheet" href="css/site.css">
+<style>
+  main { max-width: 64rem; }
+  .hero { padding: 3.5rem 0 2rem; }
+  .labs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+  @media (max-width: 46rem) { .labs { grid-template-columns: 1fr; } }
+  .lab {
+    display: flex; flex-direction: column; color: var(--text); text-decoration: none; padding: 0; overflow: hidden;
+    transition: transform 160ms ease-out, box-shadow 200ms ease;
+  }
+  .lab:hover { text-decoration: none; box-shadow: var(--shadow-lift); }
+  .lab:active { transform: scale(0.985); transition-duration: 80ms; }
+  .lab svg { width: 100%; height: auto; display: block; background: var(--fill); }
+  .lab .body { padding: 1.25rem; }
+  .lab h2 { margin-bottom: 0.375rem; }
+  .lab p { color: var(--muted); margin: 0 0 0.75rem; }
+  .lab .go { color: var(--accent); font-weight: 600; font-size: 0.9375rem; }
+  .art .node { fill: var(--surface); stroke: var(--hair); stroke-width: 2; }
+  .art .node.leader { stroke: var(--accent); stroke-width: 3.5; }
+  .art .link { stroke: var(--hair); stroke-width: 1.5; }
+  .art .dot { fill: var(--accent); } .art .dot.vote { fill: var(--warn); }
+  .art text { fill: var(--text); font: 700 15px system-ui, -apple-system, sans-serif; }
+  .why { margin-top: 3rem; display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1rem; }
+  .why h3 { margin-bottom: 0.375rem; }
+  .why p { color: var(--muted); margin: 0; font-size: 0.9375rem; }
+  footer { margin-top: 3rem; display: flex; gap: 1.25rem; flex-wrap: wrap; }
+  @media (prefers-reduced-motion: reduce) { .lab { transition: none; } }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="brand" href="./">Systems, Visualized</a>
+  <div class="links"><a href="raft.html">Raft</a><a href="hashing.html">Consistent hashing</a><a href="https://github.com/Aya04LA/systems-visualized">GitHub</a></div>
+</nav>
+<div class="sentinel" aria-hidden="true"></div>
+
+<main>
+  <header class="hero">
+    <h1>Systems, Visualized</h1>
+    <p class="lede">Distributed-systems algorithms you can poke at. Crash servers, split networks, add capacity, and watch what each algorithm does about it, step by step.</p>
+  </header>
+
+  <div class="labs">
+    <a class="card lab" href="raft.html">
+      <svg class="art" viewBox="0 0 400 200" aria-hidden="true">
+        <line class="link" x1="200" y1="45" x2="95" y2="120"/><line class="link" x1="200" y1="45" x2="305" y2="120"/>
+        <line class="link" x1="200" y1="45" x2="135" y2="170"/><line class="link" x1="200" y1="45" x2="265" y2="170"/>
+        <line class="link" x1="95" y1="120" x2="305" y2="120"/><line class="link" x1="135" y1="170" x2="265" y2="170"/>
+        <circle class="dot" cx="150" cy="80" r="5"/><circle class="dot" cx="252" cy="82" r="5"/><circle class="dot vote" cx="198" cy="145" r="4"/>
+        <circle class="node leader" cx="200" cy="45" r="24"/><text x="200" y="50" text-anchor="middle">S1</text>
+        <circle class="node" cx="95" cy="120" r="24"/><text x="95" y="125" text-anchor="middle">S5</text>
+        <circle class="node" cx="305" cy="120" r="24"/><text x="305" y="125" text-anchor="middle">S2</text>
+        <circle class="node" cx="135" cy="170" r="20"/><text x="135" y="175" text-anchor="middle">S4</text>
+        <circle class="node" cx="265" cy="170" r="20"/><text x="265" y="175" text-anchor="middle">S3</text>
+      </svg>
+      <div class="body">
+        <h2>Raft consensus</h2>
+        <p>How five servers agree on one log when any of them can crash and the network can split. With live safety checks that would catch a broken implementation.</p>
+        <span class="go">Open the simulation →</span>
+      </div>
+    </a>
+    <a class="card lab" href="hashing.html">
+      <svg class="art" viewBox="0 0 400 200" aria-hidden="true">
+        <circle cx="200" cy="100" r="72" fill="none" stroke="var(--fill-strong)" stroke-width="14"/>
+        <path d="M200 28 A72 72 0 0 1 268 78" fill="none" stroke="var(--s1)" stroke-width="14"/>
+        <path d="M268 78 A72 72 0 0 1 230 166" fill="none" stroke="var(--s2)" stroke-width="14"/>
+        <path d="M230 166 A72 72 0 0 1 134 128" fill="none" stroke="var(--s3)" stroke-width="14"/>
+        <path d="M134 128 A72 72 0 0 1 200 28" fill="none" stroke="var(--s4)" stroke-width="14"/>
+        <circle cx="200" cy="58" r="3" fill="var(--s1)"/><circle cx="236" cy="72" r="3" fill="var(--s1)"/><circle cx="240" cy="122" r="3" fill="var(--s2)"/>
+        <circle cx="205" cy="140" r="3" fill="var(--s3)"/><circle cx="168" cy="122" r="3" fill="var(--s3)"/><circle cx="162" cy="80" r="3" fill="var(--s4)"/>
+      </svg>
+      <div class="body">
+        <h2>Consistent hashing</h2>
+        <p>Add or remove a server and count the keys that move: about 1/N on a hash ring, almost all of them with <code>hash % N</code>. Virtual nodes even out the load.</p>
+        <span class="go">Open the simulation →</span>
+      </div>
+    </a>
+  </div>
+
+  <section class="why" aria-label="About">
+    <div class="card"><h3>Real algorithms, not animations</h3><p>Each page runs an actual implementation in your browser. The Raft simulation follows the paper's rules for elections, replication and commitment.</p></div>
+    <div class="card"><h3>Tested like production code</h3><p>Raft is fuzz-tested against hundreds of random crash and partition schedules, checking its four safety properties throughout. A mutation test proves the checker catches real bugs.</p></div>
+    <div class="card"><h3>Deterministic</h3><p>Simulated time and seeded randomness: the same seed and actions replay the same history, so any failure is reproducible.</p></div>
+  </section>
+
+  <footer class="small">
+    <a href="https://github.com/Aya04LA/systems-visualized">Source on GitHub</a>
+    <span>Also: <a href="https://github.com/Aya04LA/ratelimiter-lab">Rate Limiter Lab</a> · <a href="https://github.com/Aya04LA/url-shortener">Snip</a> · <a href="https://github.com/Aya04LA/job-queue">Dispatch</a> · <a href="https://github.com/Aya04LA/whiteboard">Canvas</a></span>
+  </footer>
+</main>
+<script src="js/ui.js"></script>
+<script>UI.stickyNav();</script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+{
+  "name": "systems-visualized",
+  "private": true,
+  "type": "module",
+  "description": "Static site; Node is only used to run the tests. No dependencies.",
+  "scripts": { "test": "node --test \"tests/*.test.js\"" }
+}
