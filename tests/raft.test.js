@@ -145,6 +145,87 @@ test("safety holds under randomized crashes, restarts and partitions (fuzz)", ()
   }
 });
 
+// The same, on a worse network than the page can show: other cluster sizes, lost and duplicated
+// messages, links that work one way only, and delays longer than an election timeout.
+test("safety holds on a hostile network (fuzz)", () => {
+  for (let seed = 1; seed <= 80; seed++) {
+    const n = [3, 4, 5, 7][seed % 4];
+    const r = new Raft({ seed, n, latencyMax: seed % 3 ? 60 : 400 });
+    const chaos = rng(seed * 104729);
+    const send = r.send;
+    let hostile = true;
+    r.send = function (...message) {
+      const roll = hostile ? chaos() : 1;
+      if (roll < 0.1) return; // lost
+      send.apply(this, message);
+      if (roll < 0.2) send.apply(this, message); // arrives twice
+    };
+    for (let step = 0; step < 100; step++) {
+      r.advance(chaos.between(20, 200));
+      const roll = chaos();
+      if (roll < 0.4) r.request();
+      else if (roll < 0.5) r.crash(chaos.int(0, n - 1));
+      else if (roll < 0.65) r.restart(chaos.int(0, n - 1));
+      else if (roll < 0.8) r.links[chaos.int(0, n - 1)][chaos.int(0, n - 1)] = false;
+      else if (roll < 0.9) r.heal();
+      r.checker.checkLogMatching();
+    }
+    assert.deepEqual(r.checker.violations, [], `seed ${seed}`);
+    hostile = false;
+    r.opts.latencyMax = 22;
+    r.heal();
+    for (let i = 0; i < n; i++) r.restart(i);
+    r.advance(3000);
+    assert.equal(r.request("final").ok, true, `seed ${seed}`);
+    r.advance(1000);
+    for (const log of applied(r)) assert.equal(log[log.length - 1], "final", `seed ${seed}`);
+    assert.deepEqual(r.checker.violations, [], `seed ${seed}`);
+  }
+});
+
+// Rules that random schedules rarely put to the test, checked one message at a time.
+function quiet(entries = 0) {
+  const r = new Raft({ seed: 1, electionMin: 1e6, electionMax: 2e6 });
+  for (const node of r.nodes) for (let i = 0; i < entries; i++) node.log.push({ term: 1, cmd: `e${i + 1}` });
+  return r;
+}
+const lastSent = (r) => [...r.inFlight.values()].pop();
+
+test("a vote survives a crash: no second vote in the same term", () => {
+  const r = quiet(), [voter] = r.nodes;
+  const ask = { term: 1, lastLogIndex: 0, lastLogTerm: 0 };
+  r.receive(voter, { from: 1, type: "RequestVote", body: ask });
+  assert.equal(lastSent(r).body.granted, true);
+  r.crash(0); r.restart(0);
+  r.receive(voter, { from: 2, type: "RequestVote", body: ask });
+  assert.equal(lastSent(r).body.granted, false);
+});
+
+test("a follower commits only as far as the message proved its log matches", () => {
+  const r = quiet(3), [follower] = r.nodes;
+  follower.term = 1;
+  r.receive(follower, { from: 1, type: "AppendEntries", body: { term: 2, prevLogIndex: 1, prevLogTerm: 1, entries: [], leaderCommit: 3 } });
+  assert.equal(follower.commitIndex, 1);
+});
+
+test("votes from an earlier election don't count", () => {
+  const r = quiet(), [candidate] = r.nodes;
+  r.startElection(candidate); // term 1
+  r.startElection(candidate); // term 2
+  for (const from of [1, 2, 3]) r.receive(candidate, { from, type: "Vote", body: { term: 1, granted: true } });
+  assert.equal(candidate.role, "candidate");
+  for (const from of [1, 2]) r.receive(candidate, { from, type: "Vote", body: { term: 2, granted: true } });
+  assert.equal(candidate.role, LEADER);
+});
+
+test("a late win in an old term is not a false alarm", () => {
+  const r = quiet(), [late, current] = r.nodes;
+  current.term = 5; current.log.push({ term: 5, cmd: "x" }); current.commitIndex = 1;
+  r.apply(current);
+  late.term = 3; late.votes = new Set([0, 2, 3]);
+  r.becomeLeader(late);
+  assert.deepEqual(r.checker.violations, []);
+});
 
 // Guards the guard: if the checker ever stopped detecting real bugs, every other
 // test here would pass vacuously. Break the election restriction on purpose and

@@ -17,12 +17,12 @@ Pure static site: vanilla JS and SVG, no build step, no dependencies, hosted on 
 
 - **A Raft implementation, not an animation.** It follows Figure 2 of the paper: randomized election timeouts, no votes for candidates with stale logs, conflict repair, and counting replicas only for entries of the leader's own term. A crash keeps the term, vote and log, and loses everything else.
 - **Safety checked live.** The five safety properties from the paper are checked in the page while you break things, and in the tests.
-- **Random failures.** 150 random schedules of crashes, restarts, splits and writes. No safety property may break, and once the chaos stops, the cluster must elect one leader and apply a new write everywhere.
+- **Random failures.** 150 random schedules of crashes, restarts, splits and writes. No safety property may break, and once the chaos stops, the cluster must elect one leader and apply a new write everywhere. 80 more runs add lost and duplicated messages, one-way links, long delays and clusters of 3 to 7.
 - **Tests for the tests.** Three tests break something on purpose. The checker has to notice, or CI fails.
 - **Replayable.** Time is simulated and randomness is seeded, so the same seed and actions give the same history.
 - **Consistent hashing, measured.** The exact number of keys each change moves, next to `hash % N`.
 
-**Scope.** This is core Raft (elections, replication, commitment) on a simulated network. It leaves out snapshots, membership changes, client retries and deduplication, linearizable reads, and real disks and networks.
+**Scope.** This is core Raft (elections, replication, commitment) on a simulated network. It leaves out snapshots, membership changes, client retries and deduplication, linearizable reads, and real disks and networks. Replication is not optimized: a leader may send the same entries more than once while it waits for a reply.
 
 ## What random testing missed
 

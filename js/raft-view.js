@@ -298,7 +298,12 @@ function drawPanels() {
   drawLogs();
 }
 
+let drawnLogs = "";
 function drawLogs() {
+  // Rebuilding the table is only worth it when a log, a commit or a role changed.
+  const now = JSON.stringify(raft.nodes.map((n) => [n.up, n.role, n.term, n.lastIndex, n.commitIndex]));
+  if (now === drawnLogs) return;
+  drawnLogs = now;
   const WINDOW = 16;
   const longest = Math.max(1, ...raft.nodes.map((n) => n.lastIndex));
   const start = Math.max(1, longest - WINDOW + 1);

@@ -50,7 +50,6 @@ class Node {
     this.gen = 0;
     this.timerStart = 0;
     this.deadline = 0;
-    this.lastHeard = -Infinity;
   }
   get lastIndex() { return this.log.length; }
   get lastTerm() { return this.log.length ? this.log[this.log.length - 1].term : 0; }
@@ -283,7 +282,6 @@ export class Raft {
     // A current leader exists: candidates fall back to follower, and everyone resets their timer.
     if (node.role !== FOLLOWER) node.role = FOLLOWER;
     node.leaderId = from;
-    node.lastHeard = this.now;
     this.resetElectionTimer(node);
 
     // Consistency check: our log must contain the entry just before the new ones.
@@ -441,7 +439,7 @@ export class InvariantChecker {
   constructor(raft) {
     this.raft = raft;
     this.leaders = new Map(); // term -> node id
-    this.committed = new Map(); // index -> entry, as applied by anyone
+    this.committed = new Map(); // index -> { entry, term }: first applied by a server in that term
     this.violations = [];
     this.leading = new Map(); // node id -> { term, log } as last seen while leading
   }
@@ -457,8 +455,10 @@ export class InvariantChecker {
       this.fail("Election safety", `S${existing + 1} and S${node.id + 1} both led term ${node.term}`);
     }
     this.leaders.set(node.term, node.id);
-    // Leader completeness: a new leader's log holds every committed entry.
-    for (const [index, entry] of this.committed) {
+    // Leader completeness: an entry committed in some term is in the log of every leader of
+    // a later term. (A delayed win in an earlier term may legally lack it.)
+    for (const [index, { entry, term }] of this.committed) {
+      if (node.term <= term) continue;
       const mine = node.log[index - 1];
       if (!mine || mine.term !== entry.term || mine.cmd !== entry.cmd) {
         this.fail("Leader completeness", `S${node.id + 1}, leader of term ${node.term} is missing committed entry #${index}`);
@@ -469,11 +469,11 @@ export class InvariantChecker {
 
   // State machine safety: no two nodes apply different entries at the same index.
   onApply(node, index, entry) {
-    const known = this.committed.get(index);
+    const known = this.committed.get(index)?.entry;
     if (known && (known.term !== entry.term || known.cmd !== entry.cmd)) {
       this.fail("State machine safety", `S${node.id + 1} applied a different entry at #${index}`);
     } else if (!known) {
-      this.committed.set(index, entry);
+      this.committed.set(index, { entry, term: node.term });
     }
   }
 
