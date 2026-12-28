@@ -1,8 +1,7 @@
 name: CI and deploy
 
 on:
-  push:
-    branches: [main]
+  push: # every branch is tested; only main is deployed (see below)
   pull_request:
 
 permissions:
@@ -18,6 +17,9 @@ jobs:
           node-version: "22"
       # Includes the Raft fuzz test and the mutation test that proves the checker works.
       - run: node --test "tests/*.test.js"
+      # Clicks through the real pages.
+      - run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+      - run: node --test tests/pages.mjs
 
   # The site is plain static files: publish the repo (minus tests) to GitHub Pages.
   deploy:

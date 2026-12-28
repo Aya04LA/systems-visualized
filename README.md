@@ -6,28 +6,36 @@
 
 Interactive simulations of distributed-systems algorithms that you can break on purpose:
 
-- **[Raft consensus](https://aya04la.github.io/systems-visualized/raft.html)**: five servers agreeing on one log. Crash any of them, split the network, send writes, and watch elections, replication and commitment happen message by message. A live panel checks Raft's four safety properties the whole time.
+- **[Raft consensus](https://aya04la.github.io/systems-visualized/raft.html)**: five servers agreeing on one log. Crash any of them, split the network, send writes, and watch elections, replication and commitment happen message by message. A live panel checks Raft's five safety properties while you do it.
 - **[Consistent hashing](https://aya04la.github.io/systems-visualized/hashing.html)**: add or remove servers and count the keys that move. About 1/N on a hash ring versus ~80% with `hash % N`, with a virtual-node slider that shows load evening out.
 
 Pure static site: vanilla JS and SVG, no build step, no dependencies, hosted on GitHub Pages.
 
-<!-- Add a GIF: split the network with the leader on the small side, then heal: docs/raft.gif -->
+![The network splits. The old leader keeps taking writes it cannot commit, the other side elects a new leader, and repairing the network discards the stuck writes.](docs/raft.gif)
 
 ## What it shows
 
-| | |
+- **A Raft implementation, not an animation.** It follows Figure 2 of the paper: randomized election timeouts, no votes for candidates with stale logs, conflict repair, and counting replicas only for entries of the leader's own term. A crash keeps the term, vote and log, and loses everything else.
+- **Safety checked live.** The five safety properties from the paper are checked in the page while you break things, and in the tests.
+- **Random failures.** 150 random schedules of crashes, restarts, splits and writes. No safety property may break, and once the chaos stops, the cluster must elect one leader and apply a new write everywhere.
+- **Tests for the tests.** Three tests break something on purpose. The checker has to notice, or CI fails.
+- **Replayable.** Time is simulated and randomness is seeded, so the same seed and actions give the same history.
+- **Consistent hashing, measured.** The exact number of keys each change moves, next to `hash % N`.
+
+**Scope.** This is core Raft (elections, replication, commitment) on a simulated network. It leaves out snapshots, membership changes, client retries and deduplication, linearizable reads, and real disks and networks.
+
+## What random testing missed
+
+I broke the algorithm in two ways to see whether the random tests would notice.
+
+| Bug | Runs that caught it |
 |---|---|
-| **A real Raft implementation** | Follows Figure 2 of the paper: randomized election timeouts, the election restriction (no votes for candidates with stale logs), `AppendEntries` consistency checks with conflict truncation, and committing only current-term entries by counting replicas (with a leader no-op so earlier entries commit too). Crashes keep persistent state (term, vote, log) and lose volatile state, exactly as specified. |
-| **Live safety checking** | Election safety, log matching, leader completeness and state-machine safety are checked continuously in the page, and in the tests. |
-| **Fuzz testing** | 150 random schedules of crashes, restarts, partitions and writes: every safety property must hold throughout, and once the chaos stops the cluster must elect one leader and apply a new write identically everywhere. |
-| **Testing the tests** | A mutation test deliberately breaks the election restriction; the fuzzer must catch it (it finds thousands of violations). If the checker ever went blind, CI would fail. |
-| **Deterministic simulation** | Discrete-event simulation on virtual time with a seeded PRNG: the same seed and actions replay the same history, so any failure is reproducible. Slow it down to watch, or run 30 seconds of chaos in milliseconds in a test. |
-| **Consistent hashing, measured** | Binary-search ring lookup, virtual nodes, and the exact number of keys each change moves, next to modulo hashing. Tests check the moved fraction is about 1/(N+1), and that only keys belonging to the added or removed server move. |
-| **Interface craft** | Election timers drain as rings around each server, messages fly as dots, menus grow out of the server you tapped, colors from a validated colorblind-safe palette with direct labels and a table view, light/dark, reduced-motion and reduced-transparency support. |
+| Voting for candidates with stale logs | Caught quickly: thousands of violations over 150 runs |
+| Committing an old-term entry because a majority has it (Figure 8 of the paper) | 0 of 1,500 runs with 8 entries per message, 1 of 1,500 with one entry per message |
 
-## A finding worth sharing
+The second bug makes the unsafe commit all the time, but it only does damage if the right servers then crash and win elections in the right order. Random schedules almost never produce that. So Figure 8 has its own test, with every crash and election placed by hand, and it catches the bug every time. Rare bugs need a targeted test as well as random ones.
 
-Mutation testing turned up something I didn't expect. Breaking the **election restriction** is caught immediately (thousands of violations across 150 runs). But the bug from the paper's Figure 8, **committing an old-term entry by counting replicas**, went *undetected* even across 1,500 hostile schedules with one entry per message. The reason is the leader's no-op: it's replicated in the same round as the old entries, so the dangerous window almost never opens. That's exactly why production Raft implementations append that no-op. Proving the Figure 8 bug needs a hand-scripted scenario, not random fuzzing, and that's a good lesson in what random testing can and can't find.
+Run the experiment yourself: `npm run figure8` (about 15 seconds).
 
 ## How it's built
 
@@ -40,7 +48,10 @@ js/
 ├── rng.js           seeded PRNG (mulberry32)
 └── ui.js            springs, segmented control, toasts (shared with my other projects)
 tests/
-├── raft.test.js     scenarios, determinism, fuzz, mutation test
+├── raft.test.js     scenarios, determinism, random failures, Figure 8, mutation tests
+├── mutants.js       deliberately broken rules
+├── figure8-experiment.mjs  how often random testing finds the Figure 8 bug
+├── pages.mjs        clicks through the real pages in a browser
 ├── hashing.test.js  movement and balance properties
 └── browser.html     runs the same test files in a browser (no Node needed)
 ```
@@ -52,6 +63,7 @@ tests/
 | Property | Meaning | How it's checked |
 |---|---|---|
 | Election safety | At most one leader per term | Record the leader of each term on election |
+| Leader append-only | A leader never changes or deletes its own entries | Compare each leader's log with its earlier copy, after every event |
 | Log matching | Logs sharing an (index, term) agree on everything before it | Pairwise comparison of all logs, periodically |
 | Leader completeness | A new leader has every committed entry | On election, compare against every entry applied anywhere |
 | State machine safety | No two servers apply different entries at one index | On every apply |
@@ -65,7 +77,7 @@ python -m http.server 8000
 # → http://localhost:8000
 ```
 
-**Tests:** `node --test "tests/*.test.js"` (Node 22+), or open `/tests/browser.html` in the served site.
+**Tests:** `node --test "tests/*.test.js"` (Node 22+), or open `/tests/browser.html` in the served site. The page tests need Playwright: `npm install --no-save playwright && npx playwright install chromium && node --test tests/pages.mjs`.
 
 **Deploy:** every push to `main` runs the tests, then publishes to GitHub Pages.
 
@@ -73,3 +85,4 @@ python -m http.server 8000
 
 - Diego Ongaro and John Ousterhout, *In Search of an Understandable Consensus Algorithm* (2014)
 - David Karger et al., *Consistent Hashing and Random Trees* (1997)
+- Related visualizations of Raft: [RaftScope](https://raft.github.io) and [The Secret Lives of Data](https://thesecretlivesofdata.com/raft/)

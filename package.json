@@ -3,5 +3,5 @@
   "private": true,
   "type": "module",
   "description": "Static site; Node is only used to run the tests. No dependencies.",
-  "scripts": { "test": "node --test \"tests/*.test.js\"" }
+  "scripts": { "figure8": "node tests/figure8-experiment.mjs", "test": "node --test \"tests/*.test.js\"" }
 }

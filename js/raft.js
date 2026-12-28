@@ -3,8 +3,11 @@
 // Follows Figure 2 of the Raft paper (Ongaro & Ousterhout, 2014): randomized
 // election timeouts, RequestVote with the up-to-date log check, AppendEntries
 // with the consistency check and conflict truncation, and the rule that a
-// leader only counts replicas to commit entries from its own term (it appends
-// a no-op on election so earlier entries get committed too).
+// leader only counts replicas to commit entries from its own term.
+// Two additions to Figure 2: a new leader appends a no-op, so entries from
+// earlier terms get committed without waiting for the next client write (§8),
+// and it skips straight to the end of a follower's log when that is shorter.
+// Left out: snapshots, membership changes, client retries and linearizable reads.
 //
 // Time is virtual (milliseconds), so the visualizer can slow it down, pause
 // it, and the tests can run thousands of seconds of chaos in a moment. An
@@ -99,7 +102,31 @@ export class Raft {
     this.now = until;
   }
 
+  /** Would this event still do anything? Timers that were reset stay queued, but are ignored. */
+  isLive(e) {
+    if (e.kind === "deliver") return true;
+    const node = this.nodes[e.node];
+    return node.up && e.gen === node.gen && (e.kind === "heartbeat") === (node.role === LEADER);
+  }
+
+  /** Jump to the next thing that happens: one message arriving, or one timer firing. */
+  step() {
+    while (this.queue.length) {
+      const e = this.queue.shift();
+      this.now = Math.max(this.now, e.time);
+      if (!this.isLive(e)) continue;
+      this.dispatch(e);
+      return true;
+    }
+    return false;
+  }
+
   dispatch(e) {
+    this.handle(e);
+    this.checker.checkLeaderAppendOnly();
+  }
+
+  handle(e) {
     const node = this.nodes[e.node];
     if (e.kind === "election") {
       if (node.up && e.gen === node.gen && node.role !== LEADER) this.startElection(node);
@@ -157,7 +184,7 @@ export class Raft {
       node.role = FOLLOWER;
       node.votes.clear();
       if (wasLeader) {
-        this.say(`Node ${node.id + 1} saw term ${body.term} and stepped down`, "step-down");
+        this.say(`S${node.id + 1} saw term ${body.term} and stepped down`, "step-down");
         this.resetElectionTimer(node);
       }
     }
@@ -179,7 +206,7 @@ export class Raft {
     node.leaderId = null;
     this.stats.elections++;
     this.resetElectionTimer(node);
-    this.say(`Node ${node.id + 1} timed out and started an election for term ${node.term}`, "election");
+    this.say(`S${node.id + 1} timed out and started an election for term ${node.term}`, "election");
     for (const peer of this.nodes) {
       if (peer.id !== node.id) {
         this.send(node.id, peer.id, "RequestVote", {
@@ -220,11 +247,11 @@ export class Raft {
     node.leaderId = node.id;
     node.nextIndex.fill(node.lastIndex + 1);
     node.matchIndex.fill(0);
-    // A no-op in our own term lets entries from earlier terms commit (Raft §5.4.2).
+    // A no-op in our own term, so entries from earlier terms commit promptly (Raft §8).
     node.log.push({ term: node.term, cmd: null });
     node.matchIndex[node.id] = node.lastIndex;
     node.gen++; // cancel the election timer
-    this.say(`Node ${node.id + 1} won term ${node.term} with ${node.votes.size} of ${this.n} votes`, "leader");
+    this.say(`S${node.id + 1} won term ${node.term} with ${node.votes.size} of ${this.n} votes`, "leader");
     this.checker.onLeader(node);
     this.broadcastAppend(node);
     this.schedule(this.opts.heartbeat, { kind: "heartbeat", node: node.id, gen: node.gen });
@@ -268,7 +295,9 @@ export class Raft {
     for (const entry of req.entries) {
       index += 1;
       if (node.lastIndex >= index && node.termAt(index) !== entry.term) {
+        const lost = node.log.slice(index - 1).filter((e) => e.cmd !== null).length;
         node.log.length = index - 1; // conflicting suffix: never committed, safe to discard
+        if (lost) this.say(`S${node.id + 1} discarded ${lost === 1 ? "a write" : `${lost} writes`} that never reached a majority`, "discard");
       }
       if (node.lastIndex < index) node.log.push(entry);
     }
@@ -306,7 +335,7 @@ export class Raft {
         leader.commitIndex = index;
         this.stats.committed += index - first + 1;
         const real = leader.log.slice(first - 1, index).filter((e) => e.cmd !== null).length;
-        if (real) this.say(`Committed ${real === 1 ? "an entry" : `${real} entries`} up to #${index} (on ${replicas} of ${this.n} nodes)`, "commit");
+        if (real) this.say(`Committed ${real === 1 ? "an entry" : `${real} entries`} up to #${index} (on ${replicas} of ${this.n} servers)`, "commit");
         this.apply(leader);
         break;
       }
@@ -330,13 +359,32 @@ export class Raft {
     return best;
   }
 
-  request(cmd = `x=${this.nextCmd}`) {
-    const leader = this.leader();
-    if (!leader) return { ok: false };
+  /**
+   * Every server that currently believes it leads. During a split there can be two,
+   * in different terms: the old one doesn't know it has been replaced.
+   */
+  leaders() {
+    return this.nodes.filter((node) => node.up && node.role === LEADER);
+  }
+
+  /** How many servers this one can exchange messages with right now, itself included. */
+  reach(id) {
+    return this.nodes.filter((peer) => peer.up && (peer.id === id || (this.links[id][peer.id] && this.links[peer.id][id]))).length;
+  }
+
+  hasMajority(id) {
+    return this.reach(id) > this.n / 2;
+  }
+
+  /** A client writes to a leader: the current one, or `to` (which may be out of date). */
+  request(cmd = `x=${this.nextCmd}`, to = this.leader()?.id) {
+    const leader = this.nodes[to];
+    if (!leader || !leader.up || leader.role !== LEADER) return { ok: false };
     this.nextCmd += 1;
     leader.log.push({ term: leader.term, cmd });
     leader.matchIndex[leader.id] = leader.lastIndex;
-    this.say(`Client sent "${cmd}" to leader node ${leader.id + 1} (entry #${leader.lastIndex})`, "request");
+    const stuck = this.hasMajority(leader.id) ? "" : `. It can only reach ${this.reach(leader.id)} of ${this.n} servers, so it can't commit it`;
+    this.say(`A client wrote "${cmd}" to S${leader.id + 1} (entry #${leader.lastIndex})${stuck}`, "request");
     this.broadcastAppend(leader);
     this.advanceCommit(leader); // a 1-node cluster commits at once
     return { ok: true, leader: leader.id, index: leader.lastIndex };
@@ -347,7 +395,7 @@ export class Raft {
     if (!node.up) return;
     node.up = false;
     node.gen++;
-    this.say(`Node ${id + 1} crashed`, "crash");
+    this.say(`S${id + 1} crashed`, "crash");
   }
 
   restart(id) {
@@ -361,9 +409,8 @@ export class Raft {
     node.applied = [];
     node.votes.clear();
     node.leaderId = null;
-    this.checker.onRestart(node);
     this.resetElectionTimer(node);
-    this.say(`Node ${id + 1} restarted (term ${node.term}, ${node.lastIndex} log entries kept)`, "restart");
+    this.say(`S${id + 1} restarted (term ${node.term}, ${node.lastIndex} log entries kept)`, "restart");
   }
 
   /** Split the cluster: nodes can only talk within their group. */
@@ -396,7 +443,7 @@ export class InvariantChecker {
     this.leaders = new Map(); // term -> node id
     this.committed = new Map(); // index -> entry, as applied by anyone
     this.violations = [];
-    this.applied = new Array(raft.n).fill(0);
+    this.leading = new Map(); // node id -> { term, log } as last seen while leading
   }
 
   fail(property, detail) {
@@ -407,14 +454,14 @@ export class InvariantChecker {
   onLeader(node) {
     const existing = this.leaders.get(node.term);
     if (existing !== undefined && existing !== node.id) {
-      this.fail("Election safety", `nodes ${existing + 1} and ${node.id + 1} both led term ${node.term}`);
+      this.fail("Election safety", `S${existing + 1} and S${node.id + 1} both led term ${node.term}`);
     }
     this.leaders.set(node.term, node.id);
     // Leader completeness: a new leader's log holds every committed entry.
     for (const [index, entry] of this.committed) {
       const mine = node.log[index - 1];
       if (!mine || mine.term !== entry.term || mine.cmd !== entry.cmd) {
-        this.fail("Leader completeness", `leader ${node.id + 1} of term ${node.term} is missing committed entry #${index}`);
+        this.fail("Leader completeness", `S${node.id + 1}, leader of term ${node.term} is missing committed entry #${index}`);
         break;
       }
     }
@@ -424,13 +471,30 @@ export class InvariantChecker {
   onApply(node, index, entry) {
     const known = this.committed.get(index);
     if (known && (known.term !== entry.term || known.cmd !== entry.cmd)) {
-      this.fail("State machine safety", `node ${node.id + 1} applied a different entry at #${index}`);
+      this.fail("State machine safety", `S${node.id + 1} applied a different entry at #${index}`);
     } else if (!known) {
       this.committed.set(index, entry);
     }
   }
 
-  onRestart() {}
+  // Leader append-only: a leader never overwrites or deletes entries in its own log.
+  checkLeaderAppendOnly() {
+    for (const node of this.raft.nodes) {
+      if (!node.up || node.role !== LEADER) { this.leading.delete(node.id); continue; }
+      const seen = this.leading.get(node.id);
+      if (!seen || seen.term !== node.term) {
+        this.leading.set(node.id, { term: node.term, log: [...node.log] });
+        continue;
+      }
+      const changed = seen.log.findIndex((entry, i) => node.log[i] !== entry);
+      if (changed !== -1) {
+        this.fail("Leader append-only", `S${node.id + 1} changed entry #${changed + 1} while leading term ${node.term}`);
+        seen.log = [...node.log];
+      } else {
+        for (let i = seen.log.length; i < node.log.length; i++) seen.log.push(node.log[i]);
+      }
+    }
+  }
 
   // Log matching: if two logs share an entry's index and term, they agree up to it.
   checkLogMatching() {
@@ -443,7 +507,7 @@ export class InvariantChecker {
           if (la[i].term === lb[i].term) {
             for (let j = 0; j <= i; j++) {
               if (la[j].term !== lb[j].term || la[j].cmd !== lb[j].cmd) {
-                this.fail("Log matching", `nodes ${a + 1} and ${b + 1} agree at #${i + 1} but differ at #${j + 1}`);
+                this.fail("Log matching", `S${a + 1} and S${b + 1} agree at #${i + 1} but differ at #${j + 1}`);
                 return false;
               }
             }

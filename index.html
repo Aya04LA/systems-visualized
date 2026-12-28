@@ -38,7 +38,7 @@
 <body>
 <nav class="nav" aria-label="Main">
   <a class="brand" href="./">Systems, Visualized</a>
-  <div class="links"><a href="raft.html">Raft</a><a href="hashing.html">Consistent hashing</a><a href="https://github.com/Aya04LA/systems-visualized">GitHub</a></div>
+  <div class="links"><a href="raft.html">Raft</a><a href="hashing.html">Hashing</a><a href="https://github.com/Aya04LA/systems-visualized">GitHub</a></div>
 </nav>
 <div class="sentinel" aria-hidden="true"></div>
 
@@ -87,8 +87,8 @@
 
   <section class="why" aria-label="About">
     <div class="card"><h3>Real algorithms, not animations</h3><p>Each page runs an actual implementation in your browser. The Raft simulation follows the paper's rules for elections, replication and commitment.</p></div>
-    <div class="card"><h3>Tested like production code</h3><p>Raft is fuzz-tested against hundreds of random crash and partition schedules, checking its four safety properties throughout. A mutation test proves the checker catches real bugs.</p></div>
-    <div class="card"><h3>Deterministic</h3><p>Simulated time and seeded randomness: the same seed and actions replay the same history, so any failure is reproducible.</p></div>
+    <div class="card"><h3>Tested with random failures</h3><p>Raft is run against 150 random schedules of crashes and network splits, checking the paper's five safety properties. Other tests break the algorithm on purpose, to make sure the checks notice.</p></div>
+    <div class="card"><h3>Deterministic</h3><p>Simulated time and seeded randomness: the same seed and actions replay the same history, so a failing test can be replayed exactly.</p></div>
   </section>
 
   <footer class="small">

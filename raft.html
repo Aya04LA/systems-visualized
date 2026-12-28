@@ -21,7 +21,13 @@
   .clock { font-variant-numeric: tabular-nums; min-width: 4.5rem; text-align: right; }
 
   .layout { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 1rem; margin-top: 1rem; }
-  @media (max-width: 56rem) { .layout { grid-template-columns: 1fr; } }
+  .main-col { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; align-content: start; }
+  @media (max-width: 56rem) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    .toolbar { position: static; }
+    .toolbar .sep { display: none; }
+  }
+  .status { margin: 0; padding: 0.5rem 0.75rem 0; min-height: 3.5em; color: var(--text); font-weight: 500; font-size: 0.9375rem; }
   .stage { position: relative; padding: 0.5rem; }
   .stage svg { width: 100%; height: auto; display: block; touch-action: manipulation; }
   .link { stroke: var(--hair); stroke-width: 1.5; }
@@ -29,6 +35,8 @@
   .node { cursor: pointer; }
   .node .body { fill: var(--surface); stroke: var(--hair); stroke-width: 2; transition: stroke 200ms ease; }
   .node.leader .body { stroke: var(--accent); stroke-width: 3.5; }
+  .node.cut-off .body { stroke: var(--bad); stroke-dasharray: 9 5; }
+  .node.cut-off .role { fill: var(--bad) !important; }
   .node.candidate .body { stroke: var(--warn); stroke-width: 3; }
   .node.down .body { stroke: var(--muted); stroke-dasharray: 4 5; }
   .node.down { opacity: 0.45; }
@@ -76,7 +84,7 @@
   .feed li { display: flex; gap: 0.625rem; padding: 0.375rem 0; border-top: 1px solid var(--hair); font-size: 0.875rem; color: var(--text-2); }
   .feed li:first-child { border-top: 0; }
   .feed time { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 3.25rem; font-size: 0.8125rem; padding-top: 0.05rem; }
-  .feed .leader { color: var(--accent); } .feed .crash, .feed .partition { color: var(--bad); } .feed .commit { color: var(--ok); }
+  .feed .leader { color: var(--accent); } .feed .crash, .feed .partition { color: var(--bad); } .feed .commit { color: var(--ok); } .feed .discard { color: var(--warn); }
 
   /* Logs */
   .logs { overflow-x: auto; margin-top: 0.75rem; }
@@ -103,21 +111,21 @@
 <body>
 <nav class="nav" aria-label="Main">
   <a class="brand" href="./">Systems, Visualized</a>
-  <div class="links"><a href="raft.html" aria-current="page">Raft</a><a href="hashing.html">Consistent hashing</a><a href="https://github.com/Aya04LA/systems-visualized">GitHub</a></div>
+  <div class="links"><a href="raft.html" aria-current="page">Raft</a><a href="hashing.html">Hashing</a><a href="https://github.com/Aya04LA/systems-visualized">GitHub</a></div>
 </nav>
 <div class="sentinel" aria-hidden="true"></div>
 
 <main>
   <header class="hero">
     <h1>Raft consensus</h1>
-    <p class="lede">Five servers agree on one log, even while you crash them and cut the network. Click a server to crash it, split the network, and send writes. The panel on the right checks Raft's safety rules the whole time.</p>
+    <p class="lede">Five servers agree on one log, even while you crash them and cut the network. Databases like etcd and CockroachDB use Raft to keep identical copies of their data when machines fail. Crash a server, split the network, and see what survives.</p>
   </header>
 
   <div class="toolbar" role="toolbar" aria-label="Simulation controls">
     <button class="primary" id="write">Send a write</button>
     <button id="crash-leader">Crash the leader</button>
     <button id="split">Split 2 | 3</button>
-    <button id="heal">Heal network</button>
+    <button id="heal">Repair everything</button>
     <span class="sep" aria-hidden="true"></span>
     <div class="seg" id="speed" role="radiogroup" aria-label="Speed">
       <span class="thumb" aria-hidden="true"></span>
@@ -127,23 +135,27 @@
     </div>
     <div class="right">
       <span class="small clock" id="clock" aria-label="Simulated time">0.0 s</span>
-      <button id="pause" aria-pressed="false">Pause</button>
+      <button id="step" title="Pause, and move to the next message or timer">Step</button>
+      <button id="pause">Pause</button>
     </div>
   </div>
 
   <div class="layout">
-    <div style="display:grid;gap:1rem;align-content:start">
+    <div class="main-col">
       <section class="card stage" aria-label="Cluster">
-        <svg id="stage" viewBox="0 0 600 480" role="img" aria-label="Five servers arranged in a circle exchanging messages"></svg>
+        <p class="status" id="status" role="status"></p>
+        <svg id="stage" viewBox="0 0 600 480" role="group" aria-label="Five servers arranged in a circle exchanging messages"></svg>
         <div class="popover" id="popover" hidden role="menu"></div>
         <div class="legend small">
           <span><i style="--c:var(--warn)"></i>Vote requests and votes</span>
           <span><i style="--c:var(--accent)"></i>Log entries and heartbeats</span>
           <span>Ring around a server: time left before it starts an election</span>
+          <span>Click a server to crash it or cut it off</span>
         </div>
       </section>
       <section class="card" aria-labelledby="logs-h">
         <div class="section-head" style="margin:0"><h3 id="logs-h">Logs</h3><span class="small" id="logs-note"></span></div>
+        <p class="small" style="margin:0.25rem 0 0">A log is each server's list of writes, in order. Raft's job is to make these rows agree.</p>
         <div class="logs"><table id="logs"></table></div>
         <div class="logs-legend small">
           <span><i class="sw c"></i>Committed: safe on a majority, applied</span>
@@ -156,7 +168,7 @@
     <div class="side">
       <section class="card" aria-labelledby="checks-h">
         <h3 id="checks-h">Safety checks</h3>
-        <p class="small" style="margin:0.25rem 0 0">Verified continuously as the simulation runs.</p>
+        <p class="small" style="margin:0.25rem 0 0">Checked while the simulation runs. They should hold whatever you break.</p>
         <ul class="checks" id="checks"></ul>
         <div class="numbers">
           <div class="tile"><div class="k caps">Term</div><div class="v" id="n-term">0</div></div>
@@ -167,22 +179,23 @@
       </section>
       <section class="card" aria-labelledby="feed-h">
         <h3 id="feed-h">What's happening</h3>
-        <ul class="feed" id="feed" aria-live="polite"></ul>
+        <p class="small" style="margin:0.25rem 0 0">Simulated clients also write on their own every so often.</p>
+        <ul class="feed" id="feed"></ul>
       </section>
     </div>
   </div>
 
   <section class="explain" aria-label="How Raft works">
-    <div class="card"><h3>1 · Elections</h3><p>Followers expect regular heartbeats from a leader. If one's timer runs out, it becomes a candidate and asks for votes. Timers are randomized so two servers rarely run at once. A majority wins.</p></div>
+    <div class="card"><h3>1 · Elections</h3><p>Followers expect regular heartbeats from a leader. If one's timer runs out, it becomes a candidate and asks for votes in a new, numbered <b>term</b>. Timers are randomized so two servers rarely run at once. A majority wins.</p></div>
     <div class="card"><h3>2 · Replication</h3><p>Clients send writes to the leader, which appends them to its log and copies them to followers. Each copy carries the previous entry's index and term, so followers can spot and repair gaps.</p></div>
-    <div class="card"><h3>3 · Commitment</h3><p>Once an entry from the leader's current term is on a majority, it's committed and applied. Any future leader must have it, because nobody votes for a candidate whose log is behind theirs.</p></div>
-    <div class="card"><h3>4 · Try breaking it</h3><p>Split the network 2 | 3 with the leader on the small side: it keeps accepting writes it can never commit. Heal the network and watch those entries get overwritten, while committed ones survive.</p></div>
+    <div class="card"><h3>3 · Commitment</h3><p>Once an entry from the leader's current term is on a majority, it's <b>committed</b>: safe for good, and applied. Any future leader must have it, because nobody votes for a candidate whose log is behind theirs.</p></div>
+    <div class="card"><h3>4 · Try breaking it</h3><p>Press <b>Split 2 | 3</b>. The leader is left on the small side: it still accepts writes, but can't commit them (outlined in its log). The other side elects a new leader and carries on. Press <b>Repair everything</b>, and the stuck writes are discarded while committed ones survive.</p></div>
   </section>
 
   <footer class="small">
     <a href="./">All visualizations</a>
     <a href="https://github.com/Aya04LA/systems-visualized">Source</a>
-    <span>Based on <i>In Search of an Understandable Consensus Algorithm</i> (Ongaro &amp; Ousterhout, 2014).</span>
+    <span>A teaching version of core Raft: no snapshots, membership changes or client retries. Based on <i>In Search of an Understandable Consensus Algorithm</i> (Ongaro &amp; Ousterhout, 2014).</span>
   </footer>
 </main>
 

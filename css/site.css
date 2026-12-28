@@ -159,3 +159,8 @@ button.plain { background: transparent; padding-inline: 0.5rem; color: var(--acc
   :root:not([data-theme="light"]) { --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #008300; --s7: #9085e9; --s8: #e66767; }
 }
 :root[data-theme="dark"] { --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #008300; --s7: #9085e9; --s8: #e66767; }
+
+@media (max-width: 30rem) {
+  .nav .brand { font-size: 0.9375rem; white-space: nowrap; }
+  .nav .links { gap: 0.875rem; font-size: 0.8125rem; }
+}

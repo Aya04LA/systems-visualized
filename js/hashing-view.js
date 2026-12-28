@@ -30,6 +30,7 @@ function removeServer(name) {
   if (slots.size <= 1) { toast("Keep at least one server."); return false; }
   ring.remove(name);
   slots.delete(name);
+  if (highlight === name) highlight = null;
   return true;
 }
 
@@ -104,19 +105,19 @@ function draw(previous = null) {
     const large = a1 - a0 > Math.PI ? 1 : 0;
     mk("path", {
       d: `M${x0.toFixed(2)},${y0.toFixed(2)}A${R},${R} 0 ${large} 1 ${x1.toFixed(2)},${y1.toFixed(2)}`,
-      class: `arc${highlight && pts[i].server !== highlight ? " dim" : ""}`,
+      class: "arc", "data-server": pts[i].server,
       stroke: color(pts[i].server),
     }, arcLayer);
     // Each virtual node's position: a tick just outside the ring.
     const [tx0, ty0] = at(a1, R + 10), [tx1, ty1] = at(a1, R + 17);
-    mk("line", { x1: tx0, y1: ty0, x2: tx1, y2: ty1, class: `tick${highlight && pts[i].server !== highlight ? " dim" : ""}`, stroke: color(pts[i].server) }, tickLayer);
+    mk("line", { x1: tx0, y1: ty0, x2: tx1, y2: ty1, class: "tick", "data-server": pts[i].server, stroke: color(pts[i].server) }, tickLayer);
   }
 
   const movedNow = [];
   for (const dot of keyDots) {
     const owner = assignment[dot.i];
     dot.el.setAttribute("fill", color(owner));
-    dot.el.classList.toggle("dim", !!highlight && owner !== highlight);
+    dot.el.dataset.server = owner;
     if (previous && previous[dot.i] !== undefined && previous[dot.i] !== owner) movedNow.push(dot.el);
   }
   // The keys that changed hands swell briefly, so you can see where on the ring the change landed.
@@ -131,6 +132,13 @@ function draw(previous = null) {
   centerSub.textContent = `${ring.points.length.toLocaleString()} points on the ring`;
   drawServers();
   drawBars();
+  applyHighlight();
+}
+
+// Highlighting only fades what's already drawn. It must not rebuild the server list:
+// that would replace the Remove button under the pointer before the click lands.
+function applyHighlight() {
+  for (const el of svg.querySelectorAll("[data-server]")) el.classList.toggle("dim", highlight !== null && el.dataset.server !== highlight);
 }
 
 // ---------- Server list (legend + controls) ----------
@@ -146,10 +154,18 @@ function drawServers() {
     li.querySelector(".share").textContent = pct(share[name] || 0);
     const btn = li.querySelector("button");
     btn.setAttribute("aria-label", `Remove ${name}`);
-    btn.addEventListener("click", () => change(`Removed ${name}`, () => removeServer(name)));
+    btn.addEventListener("click", (e) => {
+      const list = servers();
+      change(`Removed ${name} (${list.length} → ${list.length - 1} servers)`, () => removeServer(name));
+      // From the keyboard, keep focus in the list instead of dropping it with the button.
+      if (e.detail === 0) {
+        const buttons = [...ul.querySelectorAll("button")];
+        buttons[Math.min(list.indexOf(name), buttons.length - 1)]?.focus();
+      }
+    });
     // Hover or focus a server to pick out its arcs and keys on the ring.
-    const on = () => { highlight = name; draw(); };
-    const off = () => { if (highlight === name) { highlight = null; draw(); } };
+    const on = () => { highlight = name; applyHighlight(); };
+    const off = () => { if (highlight === name) { highlight = null; applyHighlight(); } };
     li.addEventListener("pointerenter", on);
     li.addEventListener("pointerleave", off);
     btn.addEventListener("focus", on);
@@ -210,18 +226,19 @@ $("#remove").addEventListener("click", () => {
   const name = list[Math.floor(Math.random() * list.length)];
   change(`Removed ${name} (${list.length} → ${list.length - 1} servers)`, () => removeServer(name));
 });
-let sliderTimer;
+let sliderTimer, dragStart = null;
 $("#vnodes").addEventListener("input", (e) => {
   const v = Number(e.target.value);
   $("#vnodes-out").textContent = v;
   clearTimeout(sliderTimer);
   // Live while dragging: redraw at once, report what moved once the slider settles.
-  const from = ring.vnodes;
+  dragStart ??= { vnodes: ring.vnodes, assignment };
   ring.setVnodes(v);
-  const before = assignment;
   assignment = assign(KEYS, (k) => ring.lookup(k));
   draw();
   sliderTimer = setTimeout(() => {
+    const { vnodes: from, assignment: before } = dragStart;
+    dragStart = null;
     report(`Virtual nodes ${from} → ${v}: the arcs reshuffle, but the number of servers didn't change`, moved(before, assignment), 0, 0, false);
   }, 150);
 });

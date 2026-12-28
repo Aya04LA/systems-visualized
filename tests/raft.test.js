@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LEADER, Raft } from "../js/raft.js";
 import { rng } from "../js/rng.js";
+import { commitAnyTerm } from "./mutants.js";
 
 const leaders = (r) => r.nodes.filter((n) => n.up && n.role === LEADER);
 const applied = (r) => r.nodes.map((n) => n.applied.filter((c) => c !== null));
@@ -43,6 +44,38 @@ test("when the leader crashes, a new one takes over and nothing committed is los
   r.restart(old.id);
   settle(r, 800);
   for (const log of applied(r)) assert.deepEqual(log, ["a", "b", "c"]);
+});
+
+test("during a split a client can still write to the old leader, and healing discards it out loud", () => {
+  const r = new Raft({ seed: 9 });
+  settle(r, 800);
+  const old = r.leader();
+  const others = r.nodes.map((n) => n.id).filter((id) => id !== old.id);
+  r.partition([[old.id, others[0]], others.slice(1)]);
+  settle(r, 1500);
+  assert.equal(r.leaders().length, 2);
+  assert.equal(r.hasMajority(old.id), false);
+  assert.equal(r.reach(old.id), 2);
+  assert.equal(r.request("stuck", old.id).ok, true);
+  assert.equal(r.request("safe").ok, true);
+  settle(r, 500);
+  assert.ok(r.narration.some((n) => n.text.includes("can't commit it")));
+  r.heal();
+  settle(r, 1500);
+  assert.ok(r.narration.some((n) => n.kind === "discard" && n.text.startsWith(`S${old.id + 1} discarded a write`)));
+  for (const log of applied(r)) assert.deepEqual(log, ["safe"]);
+  assert.equal(r.request("x", others.find((id) => id !== r.leader().id)).ok, false, "followers don't take writes");
+});
+
+test("step() moves to one event at a time and never skips backwards", () => {
+  const a = new Raft({ seed: 4 }), b = new Raft({ seed: 4 });
+  for (let i = 0; i < 400; i++) {
+    const before = a.now;
+    assert.equal(a.step(), true);
+    assert.ok(a.now >= before);
+  }
+  b.advance(a.now);
+  assert.deepEqual(a.nodes.map((n) => [n.term, n.role, n.commitIndex]), b.nodes.map((n) => [n.term, n.role, n.commitIndex]));
 });
 
 test("a leader cut off in a minority cannot commit; its uncommitted entries are overwritten", () => {
@@ -150,4 +183,79 @@ test("the checker catches a broken election restriction (mutation test)", () => 
   } finally {
     Raft.prototype.onRequestVote = original;
   }
+});
+
+// Figure 8 of the Raft paper, scripted. Random schedules almost never line this up
+// (see tests/figure8-experiment.mjs), so the crashes and elections are placed by hand.
+// Elections never start on their own here, and every message takes exactly 10 ms.
+function figure8() {
+  const r = new Raft({ seed: 1, maxBatch: 1, electionMin: 1e6, electionMax: 2e6, latencyMin: 10, latencyMax: 10 });
+  const [S1, S2, S3, S4, S5] = [0, 1, 2, 3, 4];
+  const alone = () => r.partition([[S1], [S2], [S3], [S4], [S5]]);
+  const elect = (id, voters) => {
+    r.partition([[id, ...voters]]);
+    // The first tries may land in a term where the voters already voted.
+    for (let tries = 0; tries < 3 && r.nodes[id].role !== LEADER; tries++) {
+      r.startElection(r.nodes[id]);
+      for (let ms = 0; ms < 30 && r.nodes[id].role !== LEADER; ms++) r.advance(1);
+    }
+    assert.equal(r.nodes[id].role, LEADER, `S${id + 1} should win`);
+  };
+
+  // (a) S1 leads and gets an entry onto S2 only, then crashes.
+  elect(S1, [S2, S3, S4, S5]);
+  r.advance(200);
+  r.partition([[S1, S2]]);
+  r.request("old");
+  r.advance(100);
+  alone(); r.crash(S1);
+  assert.equal(r.nodes[S2].log[1].cmd, "old");
+
+  // (b) S5 wins with S3 and S4, writes a different entry at the same index, and crashes.
+  elect(S5, [S3, S4]);
+  alone(); r.advance(50); r.crash(S5);
+  assert.equal(r.nodes[S3].lastIndex, 1);
+
+  // (c) S1 is back, wins again, and copies "old" to S3: now on a majority, but from an old term.
+  r.restart(S1);
+  elect(S1, [S2, S3, S4]);
+  r.partition([[S1, S2, S3]]);
+  for (let ms = 0; ms < 100 && r.nodes[S1].matchIndex[S3] < 2; ms++) r.advance(1);
+  assert.equal(r.nodes[S1].matchIndex.filter((m) => m >= 2).length, 3);
+  const committedOld = r.nodes[S1].applied.includes("old");
+
+  // (d) S1 crashes. S5 can still win, because its last entry is from a later term than S3's and S4's.
+  alone(); r.crash(S1); r.restart(S5);
+  elect(S5, [S3, S4]);
+  r.advance(300);
+  assert.ok(!r.nodes[S3].log.some((e) => e.cmd === "old"), "S5 overwrote the entry");
+  return { committedOld, violations: r.checker.violations };
+}
+
+test("Figure 8: an old-term entry on a majority is not committed by counting copies", () => {
+  assert.deepEqual(figure8(), { committedOld: false, violations: [] });
+});
+
+test("the checker catches the Figure 8 bug (mutation test)", () => {
+  const original = Raft.prototype.advanceCommit;
+  Raft.prototype.advanceCommit = commitAnyTerm;
+  try {
+    const { committedOld, violations } = figure8();
+    assert.equal(committedOld, true);
+    assert.ok(violations.some((v) => v.property === "Leader completeness"));
+    assert.ok(violations.some((v) => v.property === "State machine safety"));
+  } finally {
+    Raft.prototype.advanceCommit = original;
+  }
+});
+
+test("the checker catches a leader that rewrites its own log", () => {
+  const r = new Raft({ seed: 7 });
+  settle(r, 1000);
+  r.request("a");
+  settle(r, 100);
+  const { log } = r.leader();
+  log[log.length - 1] = { ...log[log.length - 1], cmd: "b" };
+  r.advance(100);
+  assert.equal(r.checker.violations[0].property, "Leader append-only");
 });

@@ -8,7 +8,8 @@ const AUTO_WRITE_EVERY = 900; // simulated ms between background client writes
 
 UI.stickyNav();
 const raft = new Raft({ seed: (Date.now() % 1_000_000) + 1 });
-let speed = 0.2, paused = false, nextAutoWrite = 1200;
+// Someone who asked for less motion starts paused, and can step or press Play.
+let speed = 0.2, paused = reducedMotion.matches, nextAutoWrite = 1200;
 
 const pos = Array.from({ length: N }, (_, i) => {
   const a = (-90 + i * (360 / N)) * (Math.PI / 180);
@@ -44,18 +45,39 @@ const messages = new Map();
 
 // ---------- Controls ----------
 segmented($("#speed"), (v) => { speed = Number(v); });
-$("#pause").addEventListener("click", () => {
-  paused = !paused;
+function setPaused(value) {
+  paused = value;
   $("#pause").textContent = paused ? "Play" : "Pause";
-  $("#pause").setAttribute("aria-pressed", String(paused));
+}
+setPaused(paused);
+$("#pause").addEventListener("click", () => setPaused(!paused));
+$("#step").addEventListener("click", () => {
+  setPaused(true);
+  raft.step();
+  afterTime();
+  drawPanels();
 });
-$("#write").addEventListener("click", () => {
-  if (!raft.request().ok) toast("No leader right now. A real client would retry until one is elected.");
-});
+
+// Clients write to whoever they believe leads. During a split that can be two servers,
+// one on each side: exactly the case where Raft must not let both commit.
+function clientWrites() {
+  const leaders = raft.leaders();
+  for (const leader of leaders) raft.request(undefined, leader.id);
+  return leaders.length > 0;
+}
+const NEEDED = Math.floor(N / 2) + 1;
+const upCount = () => raft.nodes.filter((n) => n.up).length;
+function noLeader() {
+  const canElect = raft.nodes.some((n) => n.up && raft.hasMajority(n.id));
+  if (canElect) toast("No leader right now. One should be elected in a moment.");
+  else if (upCount() < NEEDED) toast(`Only ${upCount()} of ${N} servers are up, and electing a leader takes ${NEEDED}. Restart one, or press Repair everything.`);
+  else toast(`No group of ${NEEDED} servers can talk to each other, so no leader can be elected. Press Repair everything.`);
+}
+$("#write").addEventListener("click", () => { if (!clientWrites()) noLeader(); });
 $("#crash-leader").addEventListener("click", () => {
   const leader = raft.leader();
   if (leader) raft.crash(leader.id);
-  else toast("There's no leader at the moment. One will be elected shortly.");
+  else noLeader();
 });
 $("#split").addEventListener("click", () => {
   // Put the leader on the small side: the interesting case.
@@ -64,8 +86,13 @@ $("#split").addEventListener("click", () => {
   const second = (first + 1) % N;
   const rest = [...Array(N).keys()].filter((i) => i !== first && i !== second);
   raft.partition([[first, second], rest]);
+  // A client on the small side doesn't know about the split and keeps writing.
+  if (leader) raft.request(undefined, leader.id);
 });
-$("#heal").addEventListener("click", () => raft.heal());
+$("#heal").addEventListener("click", () => {
+  raft.heal();
+  for (const node of raft.nodes) raft.restart(node.id);
+});
 
 // ---------- Per-server menu, anchored to the server it belongs to ----------
 const menu = $("#popover");
@@ -126,6 +153,14 @@ document.addEventListener("pointerdown", (e) => {
   if (menuFor !== null && !menu.contains(e.target) && !e.target.closest(".node")) closeMenu();
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
+menu.addEventListener("keydown", (e) => {
+  const d = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (e.key === "Tab") closeMenu(); // focus goes back to the server, and Tab moves on from there
+  if (!d) return;
+  e.preventDefault();
+  const items = [...menu.querySelectorAll("button")];
+  items[(items.indexOf(document.activeElement) + d + items.length) % items.length].focus();
+});
 
 // ---------- Frame loop ----------
 let last = performance.now(), lastPanels = 0, lastMatchCheck = 0;
@@ -134,25 +169,32 @@ function frame(now) {
   last = now;
   if (!paused) {
     raft.advance(dt * 1000 * speed);
-    if (raft.now >= nextAutoWrite) {
-      nextAutoWrite = raft.now + AUTO_WRITE_EVERY;
-      raft.request();
-    }
-    if (raft.now - lastMatchCheck > 250) { lastMatchCheck = raft.now; raft.checker.checkLogMatching(); }
+    afterTime();
   }
   drawStage();
   if (now - lastPanels > 150) { lastPanels = now; drawPanels(); }
   requestAnimationFrame(frame);
 }
 
+function afterTime() {
+  if (raft.now >= nextAutoWrite) {
+    nextAutoWrite = raft.now + AUTO_WRITE_EVERY;
+    clientWrites();
+  }
+  if (raft.now - lastMatchCheck > 250) { lastMatchCheck = raft.now; raft.checker.checkLogMatching(); }
+}
+
+/** A leader that can't reach a majority: it may not know yet, but it can't commit anything. */
+const cutOff = (n) => n.role === LEADER && !raft.hasMajority(n.id);
+
 function drawStage() {
   for (const l of links) l.line.classList.toggle("cut", !raft.links[l.a][l.b]);
 
   raft.nodes.forEach((n, i) => {
     const v = nodes[i];
-    v.g.setAttribute("class", `node ${n.up ? n.role : "down"}`);
+    v.g.setAttribute("class", `node ${n.up ? n.role : "down"}${n.up && cutOff(n) ? " cut-off" : ""}`);
     v.term.textContent = n.up ? `term ${n.term}` : "down";
-    const roleText = !n.up ? "Crashed" : n.role === LEADER ? "Leader" : n.role === CANDIDATE ? `Candidate · ${n.votes.size} votes` : "Follower";
+    const roleText = !n.up ? "Crashed" : n.role === LEADER ? (cutOff(n) ? "Leader (cut off)" : "Leader") : n.role === CANDIDATE ? `Candidate · ${n.votes.size} votes` : "Follower";
     v.role.textContent = roleText;
     v.g.setAttribute("aria-label", `Server ${i + 1}: ${roleText}, term ${n.term}. Press Enter for actions.`);
     // The ring drains toward the moment this server will start an election.
@@ -192,6 +234,7 @@ function drawStage() {
 // ---------- Side panels ----------
 const PROPERTIES = [
   ["Election safety", "At most one leader per term."],
+  ["Leader append-only", "A leader never changes or deletes entries in its own log."],
   ["Log matching", "If two logs share an entry, they agree on everything before it."],
   ["Leader completeness", "Every new leader already has all committed entries."],
   ["State machine safety", "No two servers apply different entries at the same position."],
@@ -205,8 +248,24 @@ for (const [name, desc] of PROPERTIES) {
   checks.appendChild(li);
 }
 
+// One line that answers "what am I looking at right now?"
+function statusText() {
+  const working = raft.nodes.find((n) => n.up && n.role === LEADER && !cutOff(n));
+  const stuck = raft.nodes.find((n) => n.up && cutOff(n));
+  if (working && stuck) return `The network is split. S${working.id + 1} leads the majority and can commit. S${stuck.id + 1} still thinks it leads, but it reaches only ${raft.reach(stuck.id)} of ${N} servers, so its writes can't commit.`;
+  if (working) return `S${working.id + 1} is the leader. A write is safe once ${NEEDED} of the ${N} servers have it.`;
+  if (raft.nodes.some((n) => n.up && raft.hasMajority(n.id))) return stuck
+    ? `S${stuck.id + 1} can't reach a majority any more. The other side will elect its own leader.`
+    : "No leader. The first server whose timer runs out will ask the others for votes.";
+  return upCount() < NEEDED
+    ? `Only ${upCount()} of ${N} servers are up. It takes ${NEEDED} to elect a leader or commit a write, so the cluster waits. Restart a server to continue.`
+    : `No group of ${NEEDED} servers can talk to each other, so nothing can be committed until the network is repaired.`;
+}
+
 let lastNarration = null;
 function drawPanels() {
+  const status = statusText();
+  if ($("#status").textContent !== status) $("#status").textContent = status;
   const v = raft.checker.violations;
   [...checks.children].forEach((li, i) => {
     const failed = v.filter((x) => x.property === PROPERTIES[i][0]);
@@ -220,10 +279,11 @@ function drawPanels() {
   $("#n-dropped").textContent = raft.stats.dropped;
 
   if (raft.narration[0] !== lastNarration) {
-    lastNarration = raft.narration[0];
     const feed = $("#feed");
-    feed.textContent = "";
-    for (const item of raft.narration.slice(0, 30)) {
+    const known = raft.narration.indexOf(lastNarration);
+    lastNarration = raft.narration[0];
+    // Only add what's new, so the list doesn't jump under someone who is reading it.
+    for (const item of raft.narration.slice(0, known === -1 ? 30 : known).reverse()) {
       const li = document.createElement("li");
       const t = document.createElement("time");
       t.textContent = `${(item.time / 1000).toFixed(1)}s`;
@@ -231,8 +291,9 @@ function drawPanels() {
       s.className = item.kind;
       s.textContent = item.text;
       li.append(t, s);
-      feed.appendChild(li);
+      feed.prepend(li);
     }
+    while (feed.children.length > 30) feed.lastChild.remove();
   }
   drawLogs();
 }
